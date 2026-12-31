@@ -10,5 +10,6 @@
 .externalNativeBuild
 .cxx
 
-# ключ подписи release (приватный)
-bench-jitter-release.jks
+# секреты подписи release (вне гита)
+/keystore.properties
+*.jks

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // Compose-компилятор обязателен и при built-in Kotlin (AGP 9 сам его не подключает)
@@ -13,26 +15,39 @@ android {
         applicationId = "com.majestic.benchjitter"
         minSdk = 26
         targetSdk = 37
-        versionCode = 16
-        versionName = "1.5.2"
+        versionCode = 17
+        versionName = "1.5.3"
+    }
+
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = Properties().apply {
+        if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
+    }
+
+    signingConfigs {
+        if (keystorePropsFile.exists()) {
+            create("majestic") {
+                // Личный ключ пользователя: Majestic.jks (alias Translate).
+                // Секреты в keystore.properties (вне репозитория, .gitignore).
+                storeFile = file(keystoreProps["storeFile"] as String)
+                storePassword = keystoreProps["storePassword"] as String
+                keyAlias = keystoreProps["keyAlias"] as String
+                keyPassword = keystoreProps["keyPassword"] as String
+                enableV3Signing = true
+                enableV4Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
             // Минимизация: R8 + удаление неиспользуемых ресурсов.
-            // Подпись release-ключом bench-jitter-release.jks (в git не попадает).
+            // Подпись: личный ключ (Majestic.jks, alias Translate) через
+            // keystore.properties (вне гита); без файла — несигнутый release.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            val releaseKey = rootProject.file("bench-jitter-release.jks")
-            if (releaseKey.exists()) {
-                signingConfig = signingConfigs.create("releaseKey") {
-                    storeFile = releaseKey
-                    storePassword = "benchjitter"
-                    keyAlias = "benchjitter"
-                    keyPassword = "benchjitter"
-                }
-            }
+            signingConfig = if (keystorePropsFile.exists()) signingConfigs.getByName("majestic") else null
         }
     }
 

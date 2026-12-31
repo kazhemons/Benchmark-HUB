@@ -21,6 +21,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import android.view.View
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -358,9 +360,19 @@ internal fun GpuTestControls(selected: GpuTest, onSelect: (GpuTest) -> Unit) {
 // интервалов и GPU-стадии — те же, что в тесте «Бублик». ----------
 
 @Composable
-internal fun OceanScene(active: Boolean, runToken: Int) {
+internal fun OceanScene(active: Boolean) {
     val webgpuOk = remember { mutableStateOf<Boolean?>(null) } // null — ещё не проверяли
+    // Один WebView живёт между прогонами: повторный холодный старт после
+    // destroy() гоняный — рендер-процесс иногда не успевает исполнить модуль
+    // страницы, и «Океан» висит на «starting…» (чёрный экран). Поэтому
+    // «Стоп» паркует таймеры, «Пуск» возобновляет ту же сцену; уничтожаем
+    // только при полном выходе из теста (смена режима).
+    val created = remember { mutableStateOf<WebView?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { created.value?.destroy() }
+    }
     if (!active) {
+        LaunchedEffect(Unit) { created.value?.pauseTimers() }
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant,
             shape = RoundedCornerShape(16.dp),
@@ -394,47 +406,38 @@ internal fun OceanScene(active: Boolean, runToken: Int) {
         }
         return
     }
-    // key(runToken): Старт→Стоп→Старт не должен возвращать уничтожённый WebView —
-    // при смене токена ветка пересоздаётся целиком, factory гарантированно свежий.
-    key(runToken) {
-        val created = remember { mutableStateOf<WebView?>(null) }
-        AndroidView(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(420.dp),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    setBackgroundColor(0xFF000000.toInt())
-                    overScrollMode = View.OVER_SCROLL_NEVER
-                    isHorizontalScrollBarEnabled = false
-                    isVerticalScrollBarEnabled = false
-                    settings.builtInZoomControls = false
-                    settings.displayZoomControls = false
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onProgressChanged(view: WebView?, progress: Int) {
-                            if (progress == 100) {
-                                view?.evaluateJavascript("JSON.stringify(!!(window.navigator && window.navigator.gpu))") { raw ->
-                                    webgpuOk.value = raw?.trim('"') == "true"
-                                }
+    AndroidView(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(420.dp),
+        factory = { ctx ->
+            created.value ?: WebView(ctx).apply {
+                setBackgroundColor(0xFF000000.toInt())
+                overScrollMode = View.OVER_SCROLL_NEVER
+                isHorizontalScrollBarEnabled = false
+                isVerticalScrollBarEnabled = false
+                settings.builtInZoomControls = false
+                settings.displayZoomControls = false
+                webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, progress: Int) {
+                        if (progress == 100) {
+                            view?.evaluateJavascript("JSON.stringify(!!(window.navigator && window.navigator.gpu))") { raw ->
+                                webgpuOk.value = raw?.trim('"') == "true"
                             }
                         }
                     }
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        view?.reload() // рендер-процесс мог упасть — перезагрузить сцену
+                        return true
                     }
-                    created.value = this
-                    loadUrl("file:///android_asset/ocean/index.html")
                 }
-            },
-        )
-        DisposableEffect(runToken) {
-            onDispose {
-                created.value?.let {
-                    it.stopLoading()
-                    it.destroy()
-                }
-                created.value = null
+                created.value = this
+                loadUrl("file:///android_asset/ocean/index.html")
             }
-        }
-    }
+        },
+        update = { it.resumeTimers() },
+    )
 }
